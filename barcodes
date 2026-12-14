@@ -1,0 +1,75 @@
+#!/bin/bash
+set -e
+
+echo "UMI и Баркоды не сохранились, добавим вручную"
+echo "Извлечение ридов Grellia с тегами CB и UB из исходного BAM"
+SAMPLES=(SRR24886422 SRR24886421 SRR24886420)
+
+for SRR in "${SAMPLES[@]}"; do
+    echo ""
+    echo "Обрботк: $SRR"
+    SAMPLE_DIR="TrH2_${SRR}/outs/per_sample_outs/TrH2_${SRR}"
+    SAM_FILE="${SAMPLE_DIR}/grellia_aligned.sam.gz"
+    BAM_FILE="${SAMPLE_DIR}/sample_alignments.bam"
+# Бактерия
+    READ_NAMES="${SAMPLE_DIR}/grellia_read_names_${SRR}.txt"
+    OUT_BAM="${SAMPLE_DIR}/grellia_reads_with_tags_${SRR}.bam"
+    echo "  SAM: $SAM_FILE"
+    echo "  BAM: $BAM_FILE"
+    
+    # Имена ридов бктерий
+    samtools view -F 4 "$SAM_FILE" | cut -f1 | sort -u > "$READ_NAMES"
+    MAPPED_COUNT=$(wc -l < "$READ_NAMES")
+    echo "Найдено уникальных mapped ридов Grellia: $MAPPED_COUNT"
+    
+    if [ "$MAPPED_COUNT" -eq 0 ]; then
+        echo "!!!!!Mapped ридов НЕЕЕЕЕТ!!!!!!!!!"
+        continue
+    fi
+
+    echo "  Проверка формата имён ридов..."
+    echo "  Примеры имён из SAM (Grellia):"
+    head -3 "$READ_NAMES"
+    
+    echo "  Примеры имён из BAM (Cell Ranger):"
+    samtools view "$BAM_FILE" | head -3 | cut -f1
+    
+    # Извлекаем записи через awk
+# идут сначала строки, начинающиеся с @, во втором она начинается с @ ИЛИ есть в а 
+    # samtools view -h выводит BAM в текст с заголовками
+    # awk загружает список имён, затем фильтрует строки
+    samtools view -h "$BAM_FILE" | \
+        awk 'NR==FNR{a[$1];next} /^@/ || ($1 in a)' "$READ_NAMES" - | \
+        samtools view -b - > "$OUT_BAM"
+    
+    # 4. Проверяем результат
+    TOTAL_READS=$(samtools view -c "$OUT_BAM" 2>/dev/null || echo "0")
+    echo "Всего ридов в итоговом BAM: $TOTAL_READS"
+    
+    if [ "$TOTAL_READS" -gt 0 ]; then
+        echo ""
+        echo "  Первый рид:"
+        samtools view "$OUT_BAM" | head -1
+        
+        echo ""
+        echo "  Проверка тегов CB и UB:"
+        CB_COUNT=$(samtools view "$OUT_BAM" | head -100 | grep -c "CB:Z:" || true)
+        UB_COUNT=$(samtools view "$OUT_BAM" | head -100 | grep -c "UB:Z:" || true)
+        echo "    CB:Z: в первых 100 ридах: $CB_COUNT"
+        echo "    UB:Z: в первых 100 ридах: $UB_COUNT"
+        
+        FILE_SIZE=$(ls -lh "$OUT_BAM" | awk '{print $5}')
+        echo "  Размер: $FILE_SIZE"
+done
+
+echo "ВСЕ"
+
+for SRR in "${SAMPLES[@]}"; do
+    OUT_BAM="TrH2_${SRR}/outs/per_sample_outs/TrH2_${SRR}/grellia_reads_with_tags_${SRR}.bam"
+    if [ -f "$OUT_BAM" ]; then
+        COUNT=$(samtools view -c "$OUT_BAM" 2>/dev/null || echo "0")
+        echo " $SRR: $COUNT ридов"
+    else
+        echo "  $SRR: файл не создан"
+    fi
+done
